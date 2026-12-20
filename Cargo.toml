@@ -1,0 +1,24 @@
+[package]
+name = "ram-monitor"
+version = "0.1.0"
+edition = "2024"
+description = "A tiny read-only Windows console monitor that shows where your RAM goes when you run many Claude Code sessions"
+license = "MIT"
+authors = ["cryptoblinx"]
+readme = "README.md"
+keywords = ["claude-code", "ram", "monitor", "windows", "mcp"]
+categories = ["command-line-utilities"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[dependencies]
+crossterm = "0.29.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sysinfo = "0.40.5"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Wdk_System_SystemInformation", "Win32_System_WindowsProgramming"] }
