@@ -20,6 +20,11 @@ It is read-only. It never closes or changes anything.
 The binary is about 0.5 MB, uses about 10 MB of RAM at rest, opens no ports and makes no network
 connections.
 
+## Download
+
+Grab `ram-monitor.exe` from the [latest release](https://github.com/cryptoblinx/ram-monitor/releases/latest)
+(Windows x64, about 0.5 MB, SHA-256 attached), or build it yourself as shown below.
+
 ## Sample screen
 
 This is the layout rendered from synthetic test data (not a real machine), with one session and the Docker group opened:
