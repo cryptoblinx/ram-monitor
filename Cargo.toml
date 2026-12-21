@@ -1,6 +1,6 @@
 [package]
 name = "ram-monitor"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "A tiny read-only Windows console monitor that shows where your RAM goes when you run many Claude Code sessions"
 license = "MIT"
