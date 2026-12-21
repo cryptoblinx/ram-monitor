@@ -14,6 +14,7 @@ const BAR_CELLS: usize = 14;
 const MIN_GROUP_MB: u64 = 20;
 const MAX_GROUPS: usize = 18;
 const MAX_CONTAINERS: usize = 14;
+const UNATTRIBUTED_LABEL: &str = "Inside Windows (kernel, drivers, shared memory)";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Style {
@@ -504,7 +505,15 @@ fn hidden_section(snap: &Snapshot, body: &mut Vec<Line>, w: usize) {
 fn groups_section(snap: &Snapshot, ui: &UiState, body: &mut Vec<Line>, w: usize) {
     body.push(Line::new());
     body.push(heading("What is using the memory"));
-    let max = snap.groups.iter().map(|g| g.mb).max().unwrap_or(1).max(1);
+    // One scale for every bar, the line for memory no program owns included.
+    let max = snap
+        .groups
+        .iter()
+        .map(|g| g.mb)
+        .chain(std::iter::once(snap.unattributed_mb))
+        .max()
+        .unwrap_or(1)
+        .max(1);
     let name_w = w.saturating_sub(2 + BAR_CELLS + 10 + 6 + 3).max(16);
     let shown: Vec<&GroupView> = snap
         .groups
@@ -547,6 +556,23 @@ fn groups_section(snap: &Snapshot, ui: &UiState, body: &mut Vec<Line>, w: usize)
             }
             container_lines(g, body, w);
         }
+    }
+    // What no program owns. Not a group (nothing to expand, nothing to close): one plain line,
+    // so the rows above plus this one add up to the "in use" figure of the header.
+    if snap.unattributed_mb >= MIN_GROUP_MB {
+        body.push(
+            Line::new()
+                .with("  ", Style::Dim)
+                .with(fit(UNATTRIBUTED_LABEL, name_w), Style::Dim)
+                .with(
+                    format!(
+                        " {} ",
+                        bar(snap.unattributed_mb as f64 / max as f64, BAR_CELLS)
+                    ),
+                    Style::Dim,
+                )
+                .with(right(&size(snap.unattributed_mb), 9), Style::Dim),
+        );
     }
 }
 
@@ -747,6 +773,7 @@ mod tests {
             used_mb: 20_900,
             available_mb: 11_470,
             monitor_mb: 9,
+            unattributed_mb: 5_200,
             idle_threshold_h: 3,
             waste: Waste {
                 unused_connectors_mb: 2_360,
@@ -932,6 +959,22 @@ mod tests {
             "untagged groups never show window tags: {claude}"
         );
         assert!(!out.contains("Tiny"), "tiny groups are left out");
+    }
+
+    #[test]
+    fn memory_no_program_owns_gets_its_own_line_under_the_groups() {
+        let out = text(&sample(), &UiState::default(), 100);
+        let line = out
+            .lines()
+            .find(|l| l.contains("Inside Windows"))
+            .expect("the line for memory no program owns");
+        assert!(line.contains("5.1 GB"), "{line}");
+        let groups_at = out.find("WHAT IS USING THE MEMORY").unwrap();
+        assert!(out.find("Inside Windows").unwrap() > groups_at);
+
+        let mut none = sample();
+        none.unattributed_mb = 0;
+        assert!(!text(&none, &UiState::default(), 100).contains("Inside Windows"));
     }
 
     #[test]

@@ -54,15 +54,16 @@ HIDDEN: NO WINDOW
   TrayHelper                    Other                                               79 MB
 
 WHAT IS USING THE MEMORY
-+ Other                                                             █████████░░░░░    1.4 GB    3
-+ Claude app (window)                                               ██████████████    2.1 GB    3
-- Docker / WSL (virtual machine)                                    ██████████████    2.1 GB    3
++ Other                                                             ████░░░░░░░░░░    1.4 GB    3
++ Claude app (window)                                               ██████░░░░░░░░    2.1 GB    3
+- Docker / WSL (virtual machine)                                    ██████░░░░░░░░    2.1 GB    3
       vmmemWSL                         2.1 GB
       Docker containers, real RAM
         web-1                              1.1 GB
         worker-1                           978 MB
         db-1                               243 MB
       They add up to 2.3 GB · Windows counts the virtual machine as 2.1 GB
+  Inside Windows (kernel, drivers, shared memory)                   ██████████████    5.1 GB
  ↑↓ move · Enter open · r refresh · q quit                                    2 s ago · monitor 9 MB
 ```
 
@@ -105,9 +106,16 @@ classic console host (`conhost.exe ram-monitor.exe`) instead of Windows Terminal
 
 ## How it reads data
 
-- **Processes**: the process list through the `sysinfo` crate, plus Windows' own process list for
-  the few processes Windows will not let a normal program open (the WSL virtual machine and
-  Defender would otherwise read as 0 MB). Visible top-level windows come from the Win32 API.
+- **Processes**: the process list through the `sysinfo` crate, and each program's memory from
+  Windows' own process list. Every program is charged with its **private working set**, the same
+  figure as the "Memory" column of Task Manager. Full working sets count the pages programs share
+  (system DLLs, mapped files) once per process, so adding them up gives more than the PC has in
+  use and makes groups of many small processes look several times bigger than they are. That list
+  also covers the processes Windows will not let a normal program open (the WSL virtual machine
+  and Defender would otherwise read as 0 MB). Visible top-level windows come from the Win32 API.
+- **What no program owns**: the line "Inside Windows" under the groups is the memory in use minus
+  every program's private memory: the kernel, drivers, and memory several programs share. With
+  it, the rows add up to the "in use" figure of the header.
 - **Sessions**: a session is a `claude.exe` that lives under a `claude-code` folder and was
   started with `--resume <id>` or `--session-id <id>`. Its connectors are its descendants.
 - **Connector use**: the transcripts `~/.claude/projects/<project>/<id>.jsonl` (and the
@@ -152,6 +160,8 @@ See [docs/design.md](docs/design.md) for the rules behind the waste numbers.
   interface and may change.
 - Docker container figures can add up to more than the virtual machine's size, because Windows
   only counts the VM's resident memory.
+- "Inside Windows" is one number: the monitor cannot say which driver or which shared memory it
+  is. A tool such as RAMMap can.
 - There is no single-instance guard: starting it twice shows two screens.
 
 ## Development

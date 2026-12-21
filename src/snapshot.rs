@@ -68,6 +68,9 @@ pub struct Snapshot {
     pub used_mb: u64,
     pub available_mb: u64,
     pub monitor_mb: u64,
+    /// RAM in use that no program owns: the Windows kernel, drivers, and memory several
+    /// programs share. What is left of `used_mb` after every program's private memory.
+    pub unattributed_mb: u64,
     pub idle_threshold_h: u64,
     pub waste: Waste,
     pub sessions: Vec<SessionView>,
@@ -509,12 +512,15 @@ pub fn build(
         + waste.orphans_mb;
 
     let (groups, hidden) = build_groups(procs, &by_pid, params.docker.as_ref());
+    let used = params.total.saturating_sub(params.available);
+    let owned_by_programs: u64 = procs.iter().map(|p| p.mem).sum();
     Snapshot {
         at: params.now,
         total_mb: to_mb(params.total),
-        used_mb: to_mb(params.total.saturating_sub(params.available)),
+        used_mb: to_mb(used),
         available_mb: to_mb(params.available),
         monitor_mb: to_mb(params.monitor_mem),
+        unattributed_mb: to_mb(used.saturating_sub(owned_by_programs)),
         idle_threshold_h: params.idle_threshold_secs / 3600,
         waste,
         sessions,
@@ -682,6 +688,25 @@ mod tests {
             (snap.total_mb, snap.used_mb, snap.available_mb),
             (1000, 600, 400)
         );
+    }
+
+    #[test]
+    fn memory_no_program_owns_is_what_is_left_of_the_used_total() {
+        // 600 MB in use; the programs own 100 + 50. The rest is the kernel, drivers and shared memory.
+        let procs = vec![
+            proc_(1, None, "a.exe", "", "", 100),
+            proc_(2, None, "b.exe", "", "", 50),
+        ];
+        let snap = build(&procs, &params(3600), &mut activity(60));
+        assert_eq!(snap.unattributed_mb, 450);
+    }
+
+    #[test]
+    fn unattributed_memory_never_goes_below_zero() {
+        // Programs can add up to more than "in use" (readings are not taken at the same instant).
+        let procs = vec![proc_(1, None, "a.exe", "", "", 900)];
+        let snap = build(&procs, &params(3600), &mut activity(60));
+        assert_eq!(snap.unattributed_mb, 0);
     }
 
     #[test]

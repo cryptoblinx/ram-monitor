@@ -3,12 +3,28 @@
 
 use std::collections::{HashMap, HashSet};
 
-/// Working set (RAM in use, in bytes) of every process, straight from Windows' own process list.
+/// RAM of one process, in bytes, as Windows' own process list reports it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcMem {
+    /// Every page the process has in RAM, including pages it shares with other processes
+    /// (system DLLs, mapped files). Adding these up counts the shared pages once per process.
+    pub working_set: u64,
+    /// The part of the working set that belongs to this process alone. This is the "Memory"
+    /// column of Task Manager, and the only figure that can be added up across processes.
+    pub private: u64,
+}
+
+/// Where Windows keeps the private working set inside `SYSTEM_PROCESS_INFORMATION`: the first
+/// eight bytes of the block the public headers call `Reserved1` (`WorkingSetPrivateSize`, a
+/// little-endian 64-bit count of bytes, there since Windows Vista).
+const PRIVATE_WORKING_SET_BYTES: std::ops::Range<usize> = 0..8;
+
+/// Memory of every process, straight from Windows' own process list.
 ///
 /// `sysinfo` reads memory by opening each process, which Windows refuses for the WSL virtual
 /// machine (`vmmemWSL`) and for Defender, so they showed up as 0 bytes. This list needs no handle.
 #[cfg(windows)]
-pub fn working_sets() -> HashMap<u32, u64> {
+pub fn process_memory() -> HashMap<u32, ProcMem> {
     use windows::Wdk::System::SystemInformation::{
         NtQuerySystemInformation, SystemProcessInformation,
     };
@@ -58,9 +74,19 @@ pub fn working_sets() -> HashMap<u32, u64> {
                     .cast::<SYSTEM_PROCESS_INFORMATION>(),
             )
         };
+        let private = entry
+            .Reserved1
+            .get(PRIVATE_WORKING_SET_BYTES)
+            .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+            .map_or(0, u64::from_le_bytes);
+        let working_set = entry.WorkingSetSize as u64;
         sets.insert(
             entry.UniqueProcessId.0 as usize as u32,
-            entry.WorkingSetSize as u64,
+            ProcMem {
+                working_set,
+                // Never more than the working set: a guard against a field that moved.
+                private: private.min(working_set),
+            },
         );
         if entry.NextEntryOffset == 0 {
             break;
@@ -71,7 +97,7 @@ pub fn working_sets() -> HashMap<u32, u64> {
 }
 
 #[cfg(not(windows))]
-pub fn working_sets() -> HashMap<u32, u64> {
+pub fn process_memory() -> HashMap<u32, ProcMem> {
     HashMap::new()
 }
 
@@ -151,17 +177,45 @@ mod tests {
     #[test]
     fn the_process_list_includes_this_process_with_a_believable_size_and_is_fast() {
         let started = Instant::now();
-        let sets = working_sets();
+        let list = process_memory();
         assert!(started.elapsed().as_secs_f32() < 2.0);
         assert!(
-            sets.len() > 20,
+            list.len() > 20,
             "a Windows PC runs far more than {} processes",
-            sets.len()
+            list.len()
         );
-        let mine = sets.get(&std::process::id()).copied().unwrap_or(0);
+        let mine = list
+            .get(&std::process::id())
+            .copied()
+            .unwrap_or_default()
+            .working_set;
         assert!(
             mine > 1_000_000 && mine < 4_000_000_000,
             "this test process: {mine} bytes"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_memory_is_a_real_part_of_the_working_set() {
+        let list = process_memory();
+        let mine = list.get(&std::process::id()).copied().unwrap_or_default();
+        // If Windows ever moved the field, this reads garbage (clamped to the working set) or
+        // zero. Every process maps shared system DLLs, so the private part is strictly smaller.
+        assert!(
+            mine.private > 200_000 && mine.private < mine.working_set,
+            "this test process: private {} of {}",
+            mine.private,
+            mine.working_set
+        );
+        // Shared pages are counted once per process in the working sets, never in the private
+        // part: across a whole PC the private total sits well below the working-set total.
+        let (ws, private) = list
+            .values()
+            .fold((0u64, 0u64), |(w, p), m| (w + m.working_set, p + m.private));
+        assert!(
+            private > 0 && private * 10 < ws * 9,
+            "private {private} must be well below working sets {ws}"
         );
     }
 
@@ -175,7 +229,10 @@ mod tests {
             true,
             ProcessRefreshKind::nothing().with_memory(),
         );
-        let sets = working_sets();
+        let sets: HashMap<u32, u64> = process_memory()
+            .into_iter()
+            .map(|(pid, m)| (pid, m.working_set))
+            .collect();
         // Every process sysinfo can read must agree (within a factor of 3, the numbers move) with the list.
         let me = std::process::id();
         let sysinfo_mem = sys

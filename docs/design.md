@@ -24,8 +24,17 @@ rules behind its numbers.
    and keeps a byte offset per file, parsing only new bytes.
 5. A session that dies abruptly can leave its connector processes behind (orphans).
 6. Docker's WSL virtual machine is often the largest single consumer. Windows does not let a
-   normal program read its memory, so the working set comes from the Windows process list.
-7. Command lines can contain API keys. They are used in memory only to classify a process and
+   normal program read its memory, so memory comes from the Windows process list
+   (`NtQuerySystemInformation`), which needs no handle to the process.
+7. Working sets cannot be added up: pages shared between programs are counted once per process.
+   On the machine this was built on, the working sets added up to 19.9 GB while Windows reported
+   17.2 GB in use. Each program is therefore charged with its private working set (the "Memory"
+   column of Task Manager; `WorkingSetPrivateSize`, the first eight bytes of the block the public
+   headers call `Reserved1` in `SYSTEM_PROCESS_INFORMATION`). What is left of the memory in use
+   is shown as one line, "Inside Windows": kernel, drivers and shared memory. A live test fails
+   if the private figure is not strictly smaller than the working set, which is what a moved
+   field would look like.
+8. Command lines can contain API keys. They are used in memory only to classify a process and
    are never stored, logged or printed.
 
 ## Waste buckets
@@ -75,7 +84,7 @@ no window" when it is a user program of 20 MB or more in a group where that is m
 | `transcripts.rs` | Incremental counter of tool calls in transcripts |
 | `records.rs` | Title and scheduled task from the desktop app's session records |
 | `docker.rs` | Background `docker stats` reader |
-| `windows_info.rs` | The only `unsafe` code: visible windows and working sets |
+| `windows_info.rs` | The only `unsafe` code: visible windows and per-process memory |
 | `view.rs` | Screen layout as plain data, testable as text |
 | `tui.rs` | Drawing and keys (crossterm) |
 

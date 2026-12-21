@@ -6,7 +6,7 @@ use crate::docker::DockerWatcher;
 use crate::records::RecordIndex;
 use crate::snapshot::{self, Activity, DockerInfo, Params, ProcInfo, Snapshot};
 use crate::transcripts::TranscriptCache;
-use crate::windows_info;
+use crate::windows_info::{self, ProcMem};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -127,14 +127,12 @@ pub struct Collector {
     docker_on: bool,
 }
 
-/// `sysinfo`'s figure when it has one; otherwise Windows' own process list (for the processes
-/// Windows does not let `sysinfo` open: the WSL virtual machine, Defender).
-fn pick_memory(reported: u64, from_windows_list: Option<u64>) -> u64 {
-    if reported > 0 {
-        reported
-    } else {
-        from_windows_list.unwrap_or(0)
-    }
+/// The RAM a process is charged with: its private memory from Windows' own process list, the
+/// same figure Task Manager shows. Working sets (what `sysinfo` reports) count shared pages once
+/// per process, so adding them up gave more than the PC had in use. `sysinfo`'s figure is only
+/// the fallback for a process the list does not have.
+fn pick_memory(reported: u64, from_windows_list: Option<ProcMem>) -> u64 {
+    from_windows_list.map_or(reported, |m| m.private)
 }
 
 /// Docker is considered on when its backend or the WSL virtual machine is running.
@@ -185,7 +183,7 @@ impl Collector {
         self.sys
             .refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
         let windowed = windows_info::pids_with_visible_windows();
-        let working_sets = windows_info::working_sets();
+        let listed = windows_info::process_memory();
 
         let procs: Vec<ProcInfo> = self
             .sys
@@ -213,7 +211,7 @@ impl Collector {
                         .unwrap_or_default(),
                     name,
                     cmd,
-                    mem: pick_memory(p.memory(), working_sets.get(&pid).copied()),
+                    mem: pick_memory(p.memory(), listed.get(&pid).copied()),
                     start: p.start_time(),
                     has_window: windowed.contains(&pid),
                     // Session 0 is where Windows services run; user apps live in session 1 or higher.
@@ -225,7 +223,9 @@ impl Collector {
         let monitor_mem = get_current_pid()
             .ok()
             .and_then(|pid| self.sys.process(pid))
-            .map_or(0, |p| p.memory());
+            .map_or(0, |p| {
+                pick_memory(p.memory(), listed.get(&p.pid().as_u32()).copied())
+            });
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -271,20 +271,36 @@ mod tests {
         }
     }
 
+    fn listed(working_set: u64, private: u64) -> Option<ProcMem> {
+        Some(ProcMem {
+            working_set,
+            private,
+        })
+    }
+
     #[test]
-    fn sysinfos_figure_wins_and_windows_list_fills_the_zeros() {
+    fn private_memory_from_windows_list_wins_over_the_working_set() {
         assert_eq!(
-            pick_memory(500, Some(900)),
-            500,
-            "never replace a figure we already have"
+            pick_memory(900, listed(900, 300)),
+            300,
+            "shared pages must not be counted once per process"
         );
         assert_eq!(
-            pick_memory(0, Some(2_000_000_000)),
+            pick_memory(0, listed(2_000_000_000, 2_000_000_000)),
             2_000_000_000,
-            "the WSL VM case"
+            "the WSL VM, which sysinfo cannot open"
         );
-        assert_eq!(pick_memory(0, None), 0);
+        assert_eq!(
+            pick_memory(40, listed(40, 0)),
+            0,
+            "a process that owns nothing private counts as nothing"
+        );
+    }
+
+    #[test]
+    fn without_the_windows_list_the_working_set_is_the_best_there_is() {
         assert_eq!(pick_memory(7, None), 7);
+        assert_eq!(pick_memory(0, None), 0);
     }
 
     #[test]
